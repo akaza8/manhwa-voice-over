@@ -10,8 +10,10 @@ dependencies = [
     "kokoro-onnx",
     "numpy",
     "onnxruntime",
+    "pillow",
     "pydantic",
     "python-dotenv",
+    "python-multipart",
     "rapidocr-onnxruntime>=1.4.4,<2",
     "uvicorn",
 ]

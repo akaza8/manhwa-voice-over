@@ -6,6 +6,13 @@ from dotenv import dotenv_values
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_CACHE_PATH = BACKEND_DIR / "data/cache.sqlite3"
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_PANEL_BODY_BYTES = MAX_IMAGE_BYTES + 64 * 1024
+MAX_IMAGE_PIXELS = 16_000_000
+MAX_NORMALIZED_EDGE = 2048
+MAX_SPEECH_CHARACTERS = 600
+MAX_WAV_BYTES = 4_200_000
+MAX_ACTIVE_PANELS = 3
 
 
 @dataclass(frozen=True)

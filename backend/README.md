@@ -45,3 +45,22 @@ The Pydantic extraction schema works like a Spring Boot DTO with Bean Validation
 ```powershell
 uv run pytest tests/test_vision.py tests/test_cache.py
 ```
+
+## Process a panel
+
+With the loopback server running, send one file in the multipart `image` field.
+
+```powershell
+curl.exe --fail-with-body -F "image=@C:\path\to\panel.png" http://127.0.0.1:8000/process-panel
+```
+
+The endpoint accepts static JPEG, PNG, and WebP images up to 8 MiB and 16 megapixels. It reads at most 8 MiB plus 64 KiB of multipart overhead, then orients the image, composites transparency onto white, and sends a metadata-free JPEG to extraction. Normalized images fit inside 2,048 by 2,048 pixels. Speech uses at most 600 characters. A successful response has `status: audio`, `mimeType: audio/wav`, and `audioBase64`, or `status: skipped` with `silent` or `safety_refusal` as the reason.
+
+Keep the server on `127.0.0.1` with one worker. The endpoint accepts Chrome extension origins and requests without an `Origin` header, such as the `curl.exe` example. Browser origin checks provide no authentication for local callers.
+
+The FastAPI `APIRouter` is like a Spring `@RestController`. The endpoint counts streamed request bytes before parsing the multipart form, similar to a servlet upload guard. Like a singleton worker pool with a single thread, the shared CPU slot serializes image normalization, local OCR, and Kokoro. Up to three panel requests can be active together, with one separate slot for Gemini calls.
+
+```powershell
+uv run pytest tests/test_process_panel.py
+uv run pytest
+```
