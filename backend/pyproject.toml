@@ -4,16 +4,20 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi",
+    "google-genai>=3,<4",
+    "httpx",
+    "httpx2",
     "kokoro-onnx",
     "numpy",
     "onnxruntime",
     "pydantic",
     "python-dotenv",
+    "rapidocr-onnxruntime>=1.4.4,<2",
     "uvicorn",
 ]
 
 [dependency-groups]
-dev = ["httpx", "pytest"]
+dev = ["pytest"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

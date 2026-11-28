@@ -31,3 +31,17 @@ curl.exe --fail http://127.0.0.1:8000/health
 Expect `{"status":"ok","ttsReady":true}` when both files are present. Without them, the route still returns HTTP 200 with `ttsReady:false`. The readiness flag checks file presence. Kokoro loads during the first synthesis call.
 
 FastAPI lifespan serves the same role as Spring Boot application lifecycle hooks. It creates one shared TTS service at startup and waits for active inference at shutdown. The `asyncio.Lock` acts like a JVM lock around a singleton inference engine. Keep one Uvicorn worker because each process creates its own service and lock.
+
+## Panel dialogue extraction
+
+`VisionService.extract()` takes normalized JPEG bytes. For optional Gemini extraction, copy `.env.example` to `backend/.env` and set `GEMINI_API_KEY` and `GEMINI_MODEL` to a key and a free-tier model that supports image input and structured output. **Enabling Gemini sends panel images to Google.** Leave either value blank for local-only extraction. Gemini gets one attempt with a 10-second deadline. Quota, timeouts, connection errors, and invalid responses fall back to RapidOCR. An explicit Gemini safety refusal ends extraction with `safety_refusal`.
+
+RapidOCR loads on the first OCR request and runs one panel at a time on the CPU. It reads English source text without translating. Results are ordered from top to bottom, then left to right within each row. Local OCR can pick up visible text outside dialogue bubbles, including watermarks.
+
+SQLite stores the 2,000 most recently accessed extraction results in `backend/data/cache.sqlite3`. Each record is keyed by the image hash, provider, model or OCR version, and prompt/schema version. The database stores recognized text and refusal status. Images and audio stay out of the database.
+
+The Pydantic extraction schema works like a Spring Boot DTO with Bean Validation. The SQLite cache acts like a repository, with one transaction for each upsert and eviction. Concurrent requests for the same key await a shared task, similar to sharing one in-progress `CompletableFuture`.
+
+```powershell
+uv run pytest tests/test_vision.py tests/test_cache.py
+```

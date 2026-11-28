@@ -1,16 +1,20 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from os import getenv
 from pathlib import Path
 
 from dotenv import dotenv_values
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_CACHE_PATH = BACKEND_DIR / "data/cache.sqlite3"
 
 
 @dataclass(frozen=True)
 class Settings:
     kokoro_model_path: Path
     kokoro_voices_path: Path
+    gemini_api_key: str | None = field(default=None, repr=False)
+    gemini_model: str | None = None
+    cache_path: Path = DEFAULT_CACHE_PATH
 
     @classmethod
     def load(cls) -> "Settings":
@@ -20,4 +24,6 @@ class Settings:
         return cls(
             kokoro_model_path=BACKEND_DIR / (model_path or "models/kokoro-v1.0.onnx"),
             kokoro_voices_path=BACKEND_DIR / (voices_path or "models/voices-v1.0.bin"),
+            gemini_api_key=(dotenv.get("GEMINI_API_KEY") or "").strip() or None,
+            gemini_model=(dotenv.get("GEMINI_MODEL") or "").strip() or None,
         )
