@@ -7,10 +7,17 @@
   let profile = findProfile(pageUrl);
   if (!profile) return;
 
+  const controls = document.createElement("div");
+  controls.className = "manhwa-voiceover-controls";
   const status = document.createElement("div");
-  status.className = "manhwa-voiceover-status";
   status.setAttribute("role", "status");
-  document.body.append(status);
+  const playButton = document.createElement("button");
+  playButton.type = "button";
+  playButton.textContent = "Play / Resume";
+  playButton.hidden = true;
+  controls.append(status, playButton);
+  document.body.append(controls);
+  const player = new globalThis.ManhwaPlayer(playButton, show, scan);
 
   let root = null;
   let activePageId = null;
@@ -18,9 +25,7 @@
   let intersection = null;
   let panels = [];
   let generation = 0;
-  let nextSequenceId = 0;
   let port = null;
-  let activeJob = null;
   let suspended = false;
   let completed = new WeakSet();
   const visible = new Set();
@@ -37,7 +42,7 @@
   }
 
   function reset() {
-    if (activeJob) {
+    if (port) {
       try {
         port.postMessage({ type: "cancel", generation });
       } catch {
@@ -45,9 +50,8 @@
         disconnect();
       }
     }
-    activeJob = null;
     generation++;
-    nextSequenceId = 0;
+    player.reset();
     completed = new WeakSet();
     clickCompleted = false;
     for (const image of pending.keys()) release(image);
@@ -60,27 +64,26 @@
     previous?.disconnect();
   }
 
+  function connectionLost(message) {
+    disconnect();
+    player.clear();
+    for (const image of pending.keys()) release(image);
+    show(message);
+  }
+
   function connect() {
     const connection = chrome.runtime.connect({ name: portName });
     connection.onMessage.addListener((message) => {
       syncPage();
-      if (connection !== port || message?.type !== "result" || !activeJob ||
-          message.generation !== generation || message.sequenceId !== activeJob.sequenceId) return;
-      activeJob = null;
-      const { status: outcome, reason, code } = message.result;
-      const detail = reason ?? code;
-      show(`Panel ${message.sequenceId + 1} · ${outcome}${detail ? ` (${detail})` : ""}`);
-      scan();
+      if (connection !== port || message?.type !== "result" || message.generation !== generation) return;
+      player.receive(message.sequenceId, message.result);
     });
     connection.onDisconnect.addListener(() => {
       // Reading lastError inside this callback consumes Chrome's optional diagnostic.
       const error = chrome.runtime.lastError;
       if (connection !== port) return;
       port = null;
-      if (activeJob) {
-        activeJob = null;
-        show(error ? "Worker connection failed" : "Worker disconnected");
-      }
+      connectionLost(error ? "Worker connection failed" : "Worker disconnected");
     });
     return connection;
   }
@@ -126,26 +129,24 @@
         release(image);
         if (!readyUrl(image)) {
           complete(image);
-          if (!activeJob) show("Panel timed out waiting for an image");
+          if (player.idle) show("Panel timed out waiting for an image");
         }
         scan();
       }, pendingMs));
     }
-    if (activeJob || !candidates.length) return;
-    const first = candidates[0];
-    const imageUrl = readyUrl(first);
-    if (!imageUrl) return;
-    complete(first);
-    const sequenceId = nextSequenceId++;
-    activeJob = { sequenceId };
-    try {
-      port ??= connect();
-      port.postMessage({ type: "process", generation, sequenceId, imageUrl });
-      show(`Panel ${sequenceId + 1} · Processing`);
-    } catch {
-      activeJob = null;
-      disconnect();
-      show("Worker connection failed");
+    for (const image of candidates) {
+      if (!player.hasRoom) break;
+      const imageUrl = readyUrl(image);
+      if (!imageUrl) break;
+      try {
+        port ??= connect();
+        const sequenceId = player.enqueue();
+        complete(image);
+        port.postMessage({ type: "process", generation, sequenceId, imageUrl });
+      } catch {
+        connectionLost("Worker connection failed");
+        break;
+      }
     }
   }
 
@@ -228,7 +229,7 @@
       profile = findProfile(pageUrl);
       activePageId = null;
     }
-    if (status.hidden !== !profile) status.hidden = !profile;
+    if (controls.hidden !== !profile) controls.hidden = !profile;
     const nextRoot = profile ? document.querySelector(profile.rootSelector) : null;
     if (urlChanged || nextRoot !== root) {
       bindReader(nextRoot);
@@ -248,7 +249,7 @@
   window.addEventListener("pagehide", () => {
     suspended = true;
     disconnect();
-    activeJob = null;
+    player.clear();
     bindReader(null);
     documentObserver.disconnect();
   });

@@ -4,6 +4,9 @@ importScripts("readers.js");
   const { findProfile, panelUrl, portName } = globalThis.ManhwaReaders;
   const backendUrl = "http://127.0.0.1:8000/process-panel";
   const maxImageBytes = 8 * 1024 * 1024;
+  const maxInFlight = 3;
+  const deadlineMs = 30_000;
+  const readersByTab = new Map();
   const backendErrors = new Set([
     "invalid_upload", "too_large", "unsupported_image", "origin_denied",
     "busy", "vision_unavailable", "tts_unavailable",
@@ -96,32 +99,61 @@ importScripts("readers.js");
       return;
     }
 
-    let active = null;
+    const tabId = sender.tab.id;
+    const previous = readersByTab.get(tabId);
+    previous?.close();
+    previous?.port.disconnect();
+
+    const active = new Map();
     let cancelledThrough = -1;
 
-    function abortActive() {
-      active?.controller.abort();
-      active = null;
+    function release(key, job) {
+      if (active.get(key) !== job) return false;
+      active.delete(key);
+      clearTimeout(job.timer);
+      return true;
     }
 
-    port.onDisconnect.addListener(abortActive);
+    function abort(key, job) {
+      if (!release(key, job)) return false;
+      job.controller.abort();
+      return true;
+    }
+
+    function close() {
+      if (readersByTab.get(tabId) !== reader) return;
+      readersByTab.delete(tabId);
+      for (const [key, job] of active) abort(key, job);
+    }
+
+    const reader = { port, close };
+    readersByTab.set(tabId, reader);
+    port.onDisconnect.addListener(close);
     port.onMessage.addListener(async (message) => {
-      if (!isCounter(message?.generation)) return;
+      if (readersByTab.get(tabId) !== reader || !isCounter(message?.generation)) return;
       const { generation, sequenceId } = message;
       if (message.type === "cancel" && hasFields(message, ["type", "generation"])) {
         cancelledThrough = Math.max(cancelledThrough, generation);
-        if (active && active.generation <= cancelledThrough) abortActive();
+        for (const [key, job] of active) {
+          if (job.generation <= cancelledThrough) abort(key, job);
+        }
         return;
       }
       if (message.type !== "process" || !isCounter(sequenceId) ||
           !hasFields(message, ["type", "generation", "sequenceId", "imageUrl"]) ||
           generation <= cancelledThrough) return;
 
-      const reply = (result) => port.postMessage({ type: "result", generation, sequenceId, result });
-      if (active) {
-        if (active.generation !== generation || active.sequenceId !== sequenceId) {
-          reply({ status: "error", code: "busy" });
+      const reply = (result) => {
+        try {
+          port.postMessage({ type: "result", generation, sequenceId, result });
+        } catch {
+          close();
         }
+      };
+      const key = `${generation}:${sequenceId}`;
+      if (active.has(key)) return;
+      if (active.size >= maxInFlight) {
+        reply({ status: "error", code: "busy" });
         return;
       }
 
@@ -131,13 +163,13 @@ importScripts("readers.js");
         return;
       }
 
-      const job = { generation, sequenceId, controller: new AbortController() };
-      active = job;
+      const job = { generation, controller: new AbortController() };
+      job.timer = setTimeout(() => {
+        if (abort(key, job)) reply({ status: "error", code: "timeout" });
+      }, deadlineMs);
+      active.set(key, job);
       const result = await processPanel(imageUrl, job.controller.signal);
-      if (active === job) {
-        active = null;
-        reply(result);
-      }
+      if (release(key, job)) reply(result);
     });
   });
 })();

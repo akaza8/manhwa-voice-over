@@ -1,4 +1,4 @@
-.manhwa-voiceover-status {
+.manhwa-voiceover-controls {
   position: fixed;
   right: 1rem;
   bottom: 1rem;
@@ -10,5 +10,17 @@
   color: #fff;
   font: 0.875rem/1.4 system-ui, sans-serif;
   box-shadow: 0 2px 8px #0004;
-  pointer-events: none;
+}
+
+.manhwa-voiceover-controls button {
+  display: block;
+  margin-top: 0.45rem;
+  padding: 0.35rem 0.65rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.manhwa-voiceover-controls[hidden],
+.manhwa-voiceover-controls button[hidden] {
+  display: none;
 }

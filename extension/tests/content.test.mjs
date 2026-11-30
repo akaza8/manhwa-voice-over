@@ -9,7 +9,8 @@ const b = `${origin}/panel-b.png`;
 const c = `${origin}/panel-c.png`;
 const placeholder = `${c}?placeholder=1`;
 const result = { status: "skipped", reason: "silent" };
-const scripts = ["readers.js", "content.js"].map((filename) =>
+const audioResult = { status: "audio", mimeType: "audio/wav", audioBase64: "UklGRg==" };
+const scripts = ["readers.js", "player.js", "content.js"].map((filename) =>
   readFileSync(new URL(`../${filename}`, import.meta.url), "utf8"));
 
 function image(src, options = {}) {
@@ -19,6 +20,7 @@ function image(src, options = {}) {
 function setup({ route = "scroll.html", panels = [] } = {}) {
   const location = { href: `${origin}/${route}` };
   const status = { hidden: false, setAttribute() {} };
+  const controls = { hidden: false, append() {} };
   const mutations = new Map();
   const intersections = [];
   const timers = new Map();
@@ -26,6 +28,9 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
   const events = new Map();
   const readerEvents = new Map();
   const sent = [];
+  const revoked = [];
+  let audio;
+  let objectId = 0;
   let pageId = "1";
   let timerId = 0;
   const page = {
@@ -39,10 +44,11 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
     removeEventListener: (name) => readerEvents.delete(name),
   };
   const document = {
-    createElement: () => status,
+    createElement: () => elements.shift(),
     body: { append() {} },
     querySelector: (selector) => selector === "#reader" ? root : null,
   };
+  const elements = [controls, status, new EventTarget()];
 
   class MutationObserver {
     constructor(callback) { this.callback = callback; }
@@ -66,8 +72,21 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
     disconnect() { this.observed.clear(); }
   }
 
+  class Audio extends EventTarget {
+    constructor() { super(); audio = this; }
+    async play() { this.paused = false; }
+    pause() { this.paused = true; }
+    removeAttribute() { delete this.src; }
+    load() {}
+  }
+
+  class ReaderURL extends URL {
+    static createObjectURL() { return `blob:${objectId++}`; }
+    static revokeObjectURL(url) { revoked.push(url); }
+  }
+
   const context = createContext({
-    URL, location, document, MutationObserver, IntersectionObserver,
+    URL: ReaderURL, location, document, MutationObserver, IntersectionObserver, Audio, Blob, atob,
     window: { addEventListener: (name, callback) => events.set(name, callback) },
     setTimeout(callback, ms) {
       assert.equal(ms, 10_000);
@@ -98,7 +117,7 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
   for (const source of scripts) runInContext(source, context);
 
   return {
-    location, status, ports, sent, timers, intersections,
+    location, status, controls, ports, sent, timers, intersections, audio, revoked,
     jobs: () => sent.filter((message) => message.type === "process"),
     mutate(record = { type: "attributes" }) { mutations.get(root)?.([record]); },
     documentMutation() { mutations.get(document)(); },
@@ -111,8 +130,8 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
         target, intersectionRatio, isIntersecting: intersectionRatio > 0,
       })), observer);
     },
-    finish(job = this.jobs().at(-1), port = ports.at(-1)) {
-      port.receive({ type: "result", generation: job.generation, sequenceId: job.sequenceId, result });
+    finish(job = this.jobs().at(-1), port = ports.at(-1), outcome = result) {
+      port.receive({ type: "result", generation: job.generation, sequenceId: job.sequenceId, result: outcome });
     },
   };
 }
@@ -124,16 +143,17 @@ test("scroll orders visible panels by DOM position, looks ahead two and register
   reader.intersect([[panels[0], 0.24]]);
   assert.equal(reader.jobs().length, 0);
   reader.intersect([[panels[1], 0.6], [panels[0], 0.25]]);
-  assert.deepEqual(reader.jobs().map((job) => job.imageUrl), [a]);
+  assert.deepEqual(reader.jobs().map((job) => job.imageUrl), [a, b, a]);
   const appended = image(c);
   panels.push(appended);
   reader.mutate({ type: "childList" });
   assert.equal(reader.intersections[0].observed.has(appended), true);
-  reader.finish();
-  reader.finish();
-  reader.finish();
+  reader.finish(reader.jobs()[2]);
+  reader.finish(reader.jobs()[1]);
   assert.deepEqual(reader.jobs().map((job) => [job.sequenceId, job.imageUrl]), [[0, a], [1, b], [2, a]]);
   reader.intersect([[panels[0], 0.2]]);
+  assert.equal(reader.jobs().length, 3);
+  reader.finish(reader.jobs()[0]);
   assert.equal(reader.jobs().at(-1).imageUrl, c);
 });
 
@@ -149,8 +169,8 @@ test("scroll waits through lazy replacement and dispatches the loaded currentSrc
   reader.load();
   assert.equal(reader.jobs()[0].imageUrl, b);
   assert.equal(reader.timers.size, 0);
-  reader.finish();
-  reader.finish();
+  reader.finish(reader.jobs()[0]);
+  reader.finish(reader.jobs()[1]);
   assert.match(reader.status.textContent, /Panel 2.*skipped \(silent\)/);
 });
 
@@ -208,7 +228,7 @@ test("URL mutations and popstate reset SPA state without duplicate generations",
   assert.deepEqual(reader.jobs().map((job) => job.generation), [0, 1, 2]);
   reader.location.href = `${origin}/unsupported`;
   reader.documentMutation();
-  assert.equal(reader.status.hidden, true);
+  assert.equal(reader.controls.hidden, true);
   assert.equal(reader.ports.at(-1).closed, true);
   assert.equal(reader.jobs().length, 3);
 });
@@ -242,4 +262,29 @@ test("pagehide clears pending image work and a cached page can start a fresh gen
   reader.intersect([[panels[0], 1]]);
   assert.deepEqual(reader.jobs().map(({ generation, imageUrl }) =>
     [generation, imageUrl]), [[0, a], [1, a]]);
+});
+
+test("a committed flip and a disconnect each stop playback and release the active URL once", async () => {
+  const reused = image(a);
+  const reader = setup({ route: "click-next.html", panels: [reused] });
+  const [first] = reader.jobs();
+  const [port] = reader.ports;
+  reader.finish(first, port, audioResult);
+  await Promise.resolve();
+  assert.equal(reader.audio.paused, false);
+
+  Object.assign(reused, image(b));
+  reader.flip("2");
+  assert.equal(reader.audio.paused, true);
+  assert.equal(reader.audio.src, undefined);
+  reader.finish(first, port, audioResult);
+  assert.deepEqual(reader.revoked, ["blob:0"]);
+
+  reader.finish(reader.jobs().at(-1), port, audioResult);
+  assert.equal(reader.audio.src, "blob:1");
+  port.disconnected();
+  assert.equal(reader.audio.paused, true);
+  assert.equal(reader.audio.src, undefined);
+  reader.event("pagehide");
+  assert.deepEqual(reader.revoked, ["blob:0", "blob:1"]);
 });

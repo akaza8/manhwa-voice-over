@@ -17,7 +17,7 @@
         "http://127.0.0.1:8765/click-next.html",
         "http://127.0.0.1:8765/click-next.html?*"
       ],
-      "js": ["readers.js", "content.js"],
+      "js": ["readers.js", "player.js", "content.js"],
       "css": ["styles.css"]
     }
   ]

@@ -19,9 +19,17 @@ function load(filename) {
 
 function setup(fetch, overrides = {}) {
   const replies = [];
+  const timers = new Map();
+  let timerId = 0;
   let onConnect;
   const context = createContext({
     AbortController, URL, Blob, FormData, fetch,
+    setTimeout(callback, ms) {
+      assert.equal(ms, 30_000);
+      timers.set(++timerId, callback);
+      return timerId;
+    },
+    clearTimeout: (id) => timers.delete(id),
     importScripts: (filename) => runInContext(load(filename), context),
     chrome: { runtime: {
       id: "extension",
@@ -38,7 +46,7 @@ function setup(fetch, overrides = {}) {
     postMessage: (message) => replies.push(structuredClone(message)),
   };
   onConnect(port);
-  return { port, replies };
+  return { port, replies, timers };
 }
 
 test("worker fetches from the fixture and sends one binary multipart field to the fixed backend", async () => {
@@ -152,24 +160,55 @@ test("cancels an old generation, suppresses its result and accepts the next gene
   assert.deepEqual(replies, [{ type: "result", generation: 1, sequenceId: 0, result: audio }]);
 });
 
-test("disconnect aborts the backend POST and a second job receives busy while the port is occupied", async () => {
-  let backendSignal;
+test("disconnect aborts all three backend POSTs and a fourth job receives busy", async () => {
+  const backendSignals = [];
   let announceStart;
   const started = new Promise((resolve) => { announceStart = resolve; });
-  const { port, replies } = setup(async (url, { signal }) => {
+  const { port, replies, timers } = setup(async (url, { signal }) => {
     if (url === imageUrl) return new Response(bytes);
-    backendSignal = signal;
-    announceStart();
+    backendSignals.push(signal);
+    if (backendSignals.length === 3) announceStart();
     return new Promise((resolve, reject) =>
       signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
   });
-  const outstanding = port.send(request);
+  const outstanding = [0, 1, 2].map((sequenceId) => port.send({ ...request, sequenceId }));
   await started;
-  await port.send({ ...request, sequenceId: 1 });
+  await port.send({ ...request, sequenceId: 3 });
   port.disconnect();
-  await outstanding;
-  assert.equal(backendSignal.aborted, true);
+  await Promise.all(outstanding);
+  assert.equal(backendSignals.every((signal) => signal.aborted), true);
+  assert.equal(timers.size, 0);
   assert.deepEqual(replies, [{
-    type: "result", generation: 0, sequenceId: 1, result: { status: "error", code: "busy" },
+    type: "result", generation: 0, sequenceId: 3, result: { status: "error", code: "busy" },
+  }]);
+});
+
+test("one deadline spans image fetch and backend response and suppresses late completion", async () => {
+  let finishBackend;
+  let announceStart;
+  const started = new Promise((resolve) => { announceStart = resolve; });
+  let imageSignal;
+  const { port, replies, timers } = setup(async (url, { signal }) => {
+    if (url === imageUrl) {
+      imageSignal = signal;
+      return new Response(bytes);
+    }
+    assert.equal(signal, imageSignal);
+    return new Promise((resolve) => {
+      finishBackend = resolve;
+      announceStart();
+    });
+  });
+  const outstanding = port.send(request);
+  const [deadline] = timers.values();
+  await started;
+  assert.deepEqual([...timers.values()], [deadline]);
+  deadline();
+  assert.equal(imageSignal.aborted, true);
+  assert.equal(timers.size, 0);
+  finishBackend(Response.json(audio));
+  await outstanding;
+  assert.deepEqual(replies, [{
+    type: "result", generation: 0, sequenceId: 0, result: { status: "error", code: "timeout" },
   }]);
 });
