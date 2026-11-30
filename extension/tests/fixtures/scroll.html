@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manhwa fixture · Vertical scroll</title>
+  <style>
+    body { margin: 1rem auto; width: min(92%, 30rem); font: 1rem system-ui; background: #f0f3f8; }
+    figure { margin: 1rem 0 2rem; }
+    img { display: block; width: 100%; height: auto; background: #dbe1ea; }
+    .placeholder { opacity: .2; filter: blur(6px); }
+    figcaption { margin-top: .5rem; }
+  </style>
+</head>
+<body>
+  <h1>Vertical scroll reader</h1>
+  <button id="load">Load panel B and append two panels</button>
+  <main id="reader">
+    <figure>
+      <img class="panel" src="panel-a.png" width="640" height="800" alt="Panel A">
+      <figcaption>Panel A</figcaption>
+    </figure>
+    <figure>
+      <img class="panel placeholder" src="panel-c.png?placeholder=1" width="640" height="800" alt="Panel B" loading="lazy">
+      <figcaption>Panel B initially shows a placeholder.</figcaption>
+    </figure>
+  </main>
+  <script>
+    const reader = document.querySelector("#reader");
+    document.querySelector("#load").addEventListener("click", (event) => {
+      event.currentTarget.disabled = true;
+      const lazyPanel = reader.querySelector(".placeholder");
+      lazyPanel.addEventListener("load", () => lazyPanel.classList.remove("placeholder"), { once: true });
+      lazyPanel.srcset = "panel-b.png 1x";
+      for (const [file, label] of [["panel-c.png", "Panel C"], ["panel-a.png", "Panel A at a second position"]]) {
+        const figure = document.createElement("figure");
+        const image = new Image(640, 800);
+        image.className = "panel";
+        image.loading = "lazy";
+        image.alt = label;
+        image.src = file;
+        const caption = document.createElement("figcaption");
+        caption.textContent = label;
+        figure.append(image, caption);
+        reader.append(figure);
+      }
+    });
+  </script>
+</body>
+</html>

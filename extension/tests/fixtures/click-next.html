@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manhwa fixture · Click next</title>
+  <style>
+    body { margin: 1rem auto; width: min(92%, 30rem); font: 1rem system-ui; background: #f0f3f8; }
+    img { display: block; width: 100%; height: auto; background: #dbe1ea; }
+    .placeholder { opacity: .2; filter: blur(6px); }
+    button + button { margin-left: .5rem; }
+  </style>
+</head>
+<body>
+  <h1>Click-next reader</h1>
+  <main id="reader">
+    <button id="next">Next page</button>
+    <button id="mutate">Change reader note</button>
+    <p id="note">Page 1</p>
+    <section class="page" data-page-id="1">
+      <img class="panel" src="panel-a.png" width="640" height="800" alt="Panel A">
+    </section>
+  </main>
+  <script>
+    const page = document.querySelector(".page");
+    const image = page.querySelector("img");
+    const note = document.querySelector("#note");
+    const artwork = ["a", "b", "c"];
+    let pageNumber = 1;
+    let replacement;
+    document.querySelector("#next").addEventListener("click", () => {
+      clearTimeout(replacement);
+      pageNumber++;
+      const panel = artwork[(pageNumber - 1) % artwork.length];
+      image.src = "panel-c.png?placeholder=1";
+      image.classList.add("placeholder");
+      page.dataset.pageId = String(pageNumber);
+      note.textContent = `Page ${pageNumber}`;
+      replacement = setTimeout(() => {
+        image.alt = `Panel ${panel.toUpperCase()}`;
+        image.src = `panel-${panel}.png`;
+        image.classList.remove("placeholder");
+      }, 650);
+    });
+    document.querySelector("#mutate").addEventListener("click", () => {
+      note.textContent += " · Note changed";
+    });
+  </script>
+</body>
+</html>

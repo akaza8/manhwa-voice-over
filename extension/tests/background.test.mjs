@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { createContext, runInContext } from "node:vm";
+
+const fixture = "http://127.0.0.1:8765";
+const backend = "http://127.0.0.1:8000/process-panel";
+const imageUrl = `${fixture}/panel-a.png`;
+const limit = 8 * 1024 * 1024;
+const bytes = readFileSync(new URL("./fixtures/panel-a.png", import.meta.url));
+const route = `${fixture}/scroll.html`;
+const sender = { id: "extension", frameId: 0, url: route, tab: { id: 15, url: route } };
+const request = { type: "process", generation: 0, sequenceId: 0, imageUrl };
+const audio = { status: "audio", mimeType: "audio/wav", audioBase64: "UklGRg==" };
+
+function load(filename) {
+  return readFileSync(new URL(`../${filename}`, import.meta.url), "utf8");
+}
+
+function setup(fetch, overrides = {}) {
+  const replies = [];
+  let onConnect;
+  const context = createContext({
+    AbortController, URL, Blob, FormData, fetch,
+    importScripts: (filename) => runInContext(load(filename), context),
+    chrome: { runtime: {
+      id: "extension",
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+    } },
+  });
+  runInContext(load("background.js"), context);
+  const port = {
+    name: "manhwa-panels",
+    sender: { ...sender, ...overrides },
+    onMessage: { addListener: (listener) => { port.send = listener; } },
+    onDisconnect: { addListener: (listener) => { port.onClose = listener; } },
+    disconnect: () => { port.closed = true; port.onClose?.(); },
+    postMessage: (message) => replies.push(structuredClone(message)),
+  };
+  onConnect(port);
+  return { port, replies };
+}
+
+test("worker fetches from the fixture and sends one binary multipart field to the fixed backend", async () => {
+  const urls = [];
+  const { port, replies } = setup(async (url, options) => {
+    urls.push(url);
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.signal.aborted, false);
+    if (url === imageUrl) return new Response(bytes);
+    assert.equal(url, backend);
+    assert.equal(options.method, "POST");
+    assert.deepEqual([...options.body.keys()], ["image"]);
+    assert.deepEqual(Buffer.from(await options.body.get("image").arrayBuffer()), bytes);
+    return Response.json(audio);
+  });
+  await port.send({ ...request, generation: 3, sequenceId: 5 });
+  assert.deepEqual(urls, [imageUrl, backend]);
+  assert.deepEqual(replies, [{ type: "result", generation: 3, sequenceId: 5, result: audio }]);
+});
+
+test("rejects out-of-scope senders, malformed messages and images outside the reader allowlist", async () => {
+  const fetches = [];
+  const rejectFetch = (url) => {
+    fetches.push(url);
+    throw new Error("unexpected fetch");
+  };
+  for (const overrides of [
+    { url: `${route}.bak` }, { tab: { id: 15, url: backend } }, { frameId: 1 },
+    { id: "another-extension" }, { tab: undefined },
+  ]) {
+    const { port } = setup(rejectFetch, overrides);
+    assert.equal(port.closed, true);
+    assert.equal(port.send, undefined);
+  }
+  const { port, replies } = setup(rejectFetch);
+  await port.send({ ...request, generation: Number.MAX_SAFE_INTEGER + 1 });
+  await port.send({ ...request, sequenceId: -1 });
+  await port.send({ ...request, extra: true });
+  assert.deepEqual(replies, []);
+  for (const url of [
+    backend, "https://example.com/panel.png", "data:image/png;base64,AAAA",
+    `${fixture}/panel-c.png?placeholder=1`, "http://name@127.0.0.1:8765/panel-a.png",
+  ]) {
+    await port.send({ ...request, imageUrl: url });
+    assert.deepEqual(replies.at(-1).result, { status: "error", code: "image_fetch_failed" });
+  }
+  assert.equal(replies.length, 5);
+  assert.deepEqual(fetches, []);
+});
+
+test("rejects oversized streams and advertised oversized images before posting to the backend", async () => {
+  for (const advertised of [false, true]) {
+    let cancelled = false;
+    const urls = [];
+    const body = new ReadableStream({
+      start(controller) {
+        if (!advertised) {
+          controller.enqueue(new Uint8Array(limit));
+          controller.enqueue(new Uint8Array(1));
+        }
+      },
+      cancel() { cancelled = true; },
+    });
+    const { port, replies } = setup(async (url) => {
+      urls.push(url);
+      return new Response(body, { headers: advertised ? { "Content-Length": limit + 1 } : {} });
+    });
+    await port.send(request);
+    assert.deepEqual(urls, [imageUrl]);
+    assert.equal(cancelled, true);
+    assert.deepEqual(replies[0].result, { status: "error", code: "image_fetch_failed" });
+  }
+});
+
+test("preserves valid skip and backend error results and maps malformed responses", async () => {
+  const skip = { status: "skipped", reason: "silent" };
+  const busy = { status: "error", code: "busy" };
+  const unreachable = { status: "error", code: "backend_unreachable" };
+  const cases = [
+    [Response.json(skip), skip],
+    [Response.json(busy, { status: 503 }), busy],
+    [Response.json({ ...audio, audioBase64: "bad!" }), unreachable],
+    [Response.json({ ...skip, extra: true }), unreachable],
+    [new Response("not JSON"), unreachable],
+  ];
+  for (const [response, expected] of cases) {
+    const { port, replies } = setup(async (url) => url === imageUrl ? new Response(bytes) : response);
+    await port.send(request);
+    assert.deepEqual(replies[0].result, expected);
+  }
+});
+
+test("cancels an old generation, suppresses its result and accepts the next generation", async () => {
+  let firstSignal;
+  const { port, replies } = setup(async (url, { signal }) => {
+    if (!firstSignal) {
+      firstSignal = signal;
+      return new Promise((resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    return url === imageUrl ? new Response(bytes) : Response.json(audio);
+  });
+  const first = port.send(request);
+  await port.send({ type: "cancel", generation: 0 });
+  await first;
+  await port.send(request);
+  assert.equal(firstSignal.aborted, true);
+  assert.deepEqual(replies, []);
+  await port.send({ ...request, generation: 1 });
+  assert.deepEqual(replies, [{ type: "result", generation: 1, sequenceId: 0, result: audio }]);
+});
+
+test("disconnect aborts the backend POST and a second job receives busy while the port is occupied", async () => {
+  let backendSignal;
+  let announceStart;
+  const started = new Promise((resolve) => { announceStart = resolve; });
+  const { port, replies } = setup(async (url, { signal }) => {
+    if (url === imageUrl) return new Response(bytes);
+    backendSignal = signal;
+    announceStart();
+    return new Promise((resolve, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  const outstanding = port.send(request);
+  await started;
+  await port.send({ ...request, sequenceId: 1 });
+  port.disconnect();
+  await outstanding;
+  assert.equal(backendSignal.aborted, true);
+  assert.deepEqual(replies, [{
+    type: "result", generation: 0, sequenceId: 1, result: { status: "error", code: "busy" },
+  }]);
+});

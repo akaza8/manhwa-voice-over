@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Manhwa Voice-Over",
+  "version": "0.1.0",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "http://127.0.0.1:8000/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1:8765/scroll.html",
+        "http://127.0.0.1:8765/scroll.html?*",
+        "http://127.0.0.1:8765/click-next.html",
+        "http://127.0.0.1:8765/click-next.html?*"
+      ],
+      "js": ["readers.js", "content.js"],
+      "css": ["styles.css"]
+    }
+  ]
+}
