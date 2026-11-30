@@ -23,6 +23,7 @@ function setup() {
     }
     play() {
       played.push(this.src);
+      this.paused = false;
       return this.tryPlay?.() ?? Promise.resolve();
     }
     pause() { this.paused = true; }
@@ -44,7 +45,6 @@ function setup() {
   });
   runInContext(source, context);
   const button = {
-    hidden: true,
     addEventListener(name, handler) { assert.equal(name, "click"); click = handler; },
   };
   const player = new context.ManhwaPlayer(button, (status) => statuses.push(status), () => advances++);
@@ -106,7 +106,7 @@ test("retries the same URL synchronously from a trusted click after autoplay is 
   player.receive(player.enqueue(), clip("blocked"));
   player.receive(player.enqueue(), clip("next"));
   await tick();
-  assert.equal(button.hidden, false);
+  assert.equal(button.textContent, "Play / Resume");
   assert.equal(created.size, 1);
   assert.deepEqual(revoked, []);
   click(false);
@@ -115,7 +115,7 @@ test("retries the same URL synchronously from a trusted click after autoplay is 
   click(true);
   assert.deepEqual(played, ["blob:0", "blob:0"]);
   await tick();
-  assert.equal(button.hidden, true);
+  assert.equal(button.textContent, "Pause");
   assert.equal(statuses.at(-1), "Panel 1 · Playing");
   audio.end();
   audio.end();
@@ -141,9 +141,47 @@ test("reset during playback releases only the active URL and ignores an obsolete
   player.receive(next, clip("new"));
   rejectOld({ name: "NotAllowedError" });
   await tick();
-  assert.equal(button.hidden, true);
+  assert.equal(button.textContent, "Pause");
   assert.deepEqual(await playback(), ["old", "new"]);
   player.clear();
   player.clear();
   assert.deepEqual(revoked, [...created.keys()]);
+});
+
+test("pausing keeps the active audio position and a delayed play rejection cannot end the clip", async () => {
+  const { player, audio, click, played, revoked, button, statuses } = setup();
+  let rejectFirst;
+  audio.tryPlay = () => new Promise((resolve, reject) => { rejectFirst = reject; });
+  player.receive(player.enqueue(), clip("first"));
+  player.receive(player.enqueue(), clip("second"));
+  audio.currentTime = 1.5;
+  click(true);
+  assert.equal(button.textContent, "Play / Resume");
+  assert.equal(audio.paused, true);
+  assert.equal(audio.currentTime, 1.5);
+  assert.deepEqual(revoked, []);
+
+  audio.tryPlay = () => Promise.resolve();
+  click(true);
+  rejectFirst({ name: "AbortError" });
+  await tick();
+  assert.equal(statuses.at(-1), "Panel 1 · Playing");
+  assert.equal(audio.currentTime, 1.5);
+  assert.deepEqual(played, ["blob:0", "blob:0"]);
+  audio.end();
+  assert.deepEqual(played, ["blob:0", "blob:0", "blob:1"]);
+});
+
+test("pausing while processing holds terminal results and does not create URLs until resumed", () => {
+  const { player, click, advances, played, created } = setup();
+  const first = player.enqueue();
+  const second = player.enqueue();
+  click(true);
+  player.receive(first, { status: "skipped", reason: "silent" });
+  player.receive(second, clip("second"));
+  assert.equal(advances(), 0);
+  assert.equal(created.size, 0);
+  click(true);
+  assert.equal(advances(), 1);
+  assert.deepEqual(played, ["blob:0"]);
 });

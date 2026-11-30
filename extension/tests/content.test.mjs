@@ -17,10 +17,14 @@ function image(src, options = {}) {
   return { src, srcset: "", currentSrc: src, complete: true, naturalWidth: 640, ...options };
 }
 
-function setup({ route = "scroll.html", panels = [] } = {}) {
-  const location = { href: `${origin}/${route}` };
+function setup({ route = "scroll.html", panels = [], href = `${origin}/${route}`, reducedMotion = false } = {}) {
+  const location = { href };
   const status = { hidden: false, setAttribute() {} };
   const controls = { hidden: false, append() {} };
+  const autoButton = new EventTarget();
+  autoButton.setAttribute = (name, value) => { autoButton[name] = value; };
+  const playButton = { addEventListener(name, handler) { this.click = handler; } };
+  const buttons = { append() {} };
   const mutations = new Map();
   const intersections = [];
   const timers = new Map();
@@ -29,6 +33,7 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
   const readerEvents = new Map();
   const sent = [];
   const revoked = [];
+  const scrollStops = [];
   let audio;
   let objectId = 0;
   let pageId = "1";
@@ -46,9 +51,9 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
   const document = {
     createElement: () => elements.shift(),
     body: { append() {} },
-    querySelector: (selector) => selector === "#reader" ? root : null,
+    querySelector: (selector) => ["#reader", "#_imageList"].includes(selector) ? root : null,
   };
-  const elements = [controls, status, new EventTarget()];
+  const elements = [controls, status, playButton, autoButton, buttons];
 
   class MutationObserver {
     constructor(callback) { this.callback = callback; }
@@ -77,7 +82,8 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
     async play() { this.paused = false; }
     pause() { this.paused = true; }
     removeAttribute() { delete this.src; }
-    load() {}
+    load() { this.ended = false; }
+    end() { this.ended = true; this.dispatchEvent(new Event("ended")); }
   }
 
   class ReaderURL extends URL {
@@ -87,7 +93,11 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
 
   const context = createContext({
     URL: ReaderURL, location, document, MutationObserver, IntersectionObserver, Audio, Blob, atob,
-    window: { addEventListener: (name, callback) => events.set(name, callback) },
+    window: {
+      addEventListener: (name, callback) => events.set(name, callback),
+      matchMedia: () => ({ matches: reducedMotion }),
+      scrollTo: (options) => scrollStops.push(options),
+    },
     setTimeout(callback, ms) {
       assert.equal(ms, 10_000);
       timers.set(++timerId, callback);
@@ -117,7 +127,7 @@ function setup({ route = "scroll.html", panels = [] } = {}) {
   for (const source of scripts) runInContext(source, context);
 
   return {
-    location, status, controls, ports, sent, timers, intersections, audio, revoked,
+    location, status, controls, autoButton, playButton, ports, sent, timers, intersections, audio, revoked, scrollStops,
     jobs: () => sent.filter((message) => message.type === "process"),
     mutate(record = { type: "attributes" }) { mutations.get(root)?.([record]); },
     documentMutation() { mutations.get(document)(); },
@@ -172,6 +182,131 @@ test("scroll waits through lazy replacement and dispatches the loaded currentSrc
   reader.finish(reader.jobs()[0]);
   reader.finish(reader.jobs()[1]);
   assert.match(reader.status.textContent, /Panel 2.*skipped \(silent\)/);
+});
+
+test("WEBTOON uses the declared panel URL when its loaded currentSrc is the transparent placeholder", () => {
+  const panel = "https://webtoon-phinf.pstatic.net/panel.jpg?type=q90";
+  const lazy = image("https://webtoons-static.pstatic.net/image/bg_transparency.png", {
+    getAttribute: (name) => name === "data-url" ? panel : null,
+  });
+  const reader = setup({
+    href: "https://www.webtoons.com/en/drama/example/episode-1/viewer?episode_no=1&title_no=6751",
+    panels: [lazy],
+  });
+  assert.equal(reader.jobs().length, 0);
+  reader.intersect([[lazy, 1]]);
+  assert.deepEqual(reader.jobs().map((job) => job.imageUrl), [panel]);
+});
+
+test("auto-scroll follows playback and replenishes the next three positions without user scrolling", () => {
+  const scrolled = [];
+  const panels = [a, b, c, a, b].map((url, index) => image(url, {
+    scrollIntoView: () => scrolled.push(index),
+  }));
+  const reader = setup({ panels });
+  assert.equal(reader.autoButton["aria-pressed"], "false");
+  reader.intersect([[panels[0], 1]]);
+  const [first, second, third] = reader.jobs();
+  const [port] = reader.ports;
+  reader.finish(first, port, audioResult);
+  assert.deepEqual(scrolled, []);
+  reader.autoButton.dispatchEvent(new Event("click"));
+  assert.equal(reader.autoButton["aria-pressed"], "true");
+  assert.deepEqual(scrolled, [0]);
+  reader.finish(third, port, audioResult);
+  reader.finish(second);
+  assert.deepEqual(scrolled, [0]);
+  assert.equal(reader.jobs().length, 3);
+
+  reader.audio.end();
+  assert.deepEqual(scrolled, [0, 2]);
+  assert.deepEqual(reader.jobs().map((job) => job.sequenceId), [0, 1, 2, 3, 4]);
+  reader.finish(reader.jobs()[3], port, audioResult);
+  reader.finish(reader.jobs()[4], port, audioResult);
+  reader.audio.end();
+  reader.audio.end();
+  reader.audio.end();
+  assert.deepEqual(scrolled, [0, 2, 3, 4]);
+});
+
+test("turning off auto-scroll leaves the remaining playback in place and click-next hides the toggle", () => {
+  const scrolled = [];
+  const panels = [a, b].map((url, index) => image(url, {
+    scrollIntoView: () => scrolled.push(index),
+  }));
+  const reader = setup({ panels });
+  reader.intersect([[panels[0], 1]]);
+  const [port] = reader.ports;
+  for (const job of reader.jobs()) reader.finish(job, port, audioResult);
+  reader.autoButton.dispatchEvent(new Event("click"));
+  reader.autoButton.dispatchEvent(new Event("click"));
+  reader.audio.end();
+  assert.deepEqual(scrolled, [0]);
+  assert.equal(reader.audio.src, "blob:1");
+  assert.equal(setup({ route: "click-next.html" }).autoButton.hidden, true);
+});
+
+test("enabling auto-scroll after the visible batch finishes resumes at the next unread panel", () => {
+  const scrolled = [];
+  const panels = [a, b, c, a].map((url, index) => image(url, {
+    scrollIntoView: () => scrolled.push(index),
+  }));
+  const reader = setup({ panels });
+  reader.intersect([[panels[0], 1]]);
+  for (const job of reader.jobs()) reader.finish(job);
+  assert.equal(reader.jobs().length, 3);
+  reader.autoButton.dispatchEvent(new Event("click"));
+  assert.deepEqual(scrolled, [3]);
+  assert.equal(reader.jobs().at(-1).sequenceId, 3);
+});
+
+test("pause holds auto-scroll and manual scrolling turns following off", () => {
+  const scrolled = [];
+  const panels = [a, b, c].map((url, index) => image(url, {
+    scrollIntoView: ({ behavior }) => scrolled.push([index, behavior]),
+  }));
+  const reader = setup({ panels });
+  reader.intersect([[panels[0], 1]]);
+  const [port] = reader.ports;
+  const [first, second, third] = reader.jobs();
+  reader.autoButton.dispatchEvent(new Event("click"));
+  reader.playButton.click({ isTrusted: true });
+  reader.finish(third, port, audioResult);
+  reader.finish(second, port, audioResult);
+  reader.finish(first);
+  assert.deepEqual(scrolled, [[0, "smooth"]]);
+  assert.equal(reader.scrollStops.length, 1);
+  assert.equal(reader.audio.src, undefined);
+  reader.playButton.click({ isTrusted: true });
+  assert.deepEqual(scrolled, [[0, "smooth"], [1, "smooth"]]);
+  reader.event("wheel", { isTrusted: true });
+  assert.equal(reader.autoButton["aria-pressed"], "false");
+  reader.audio.end();
+  assert.equal(reader.audio.src, "blob:1");
+  assert.deepEqual(scrolled, [[0, "smooth"], [1, "smooth"]]);
+});
+
+test("auto-scroll moves instantly when reduced motion is preferred", () => {
+  const motions = [];
+  const panel = image(a, { scrollIntoView: ({ behavior }) => motions.push(behavior) });
+  const reader = setup({ panels: [panel], reducedMotion: true });
+  reader.intersect([[panel, 1]]);
+  reader.autoButton.dispatchEvent(new Event("click"));
+  assert.deepEqual(motions, ["instant"]);
+});
+
+test("resume finishes following the same panel if pause interrupted its scrolling", () => {
+  const motions = [];
+  const panel = image(a, { scrollIntoView: ({ behavior }) => motions.push(behavior) });
+  const reader = setup({ panels: [panel] });
+  reader.intersect([[panel, 1]]);
+  reader.finish(reader.jobs()[0], reader.ports[0], audioResult);
+  reader.autoButton.dispatchEvent(new Event("click"));
+  reader.playButton.click({ isTrusted: true });
+  reader.playButton.click({ isTrusted: true });
+  assert.deepEqual(motions, ["smooth", "smooth"]);
+  assert.equal(reader.scrollStops.length, 1);
+  assert.equal(reader.audio.src, "blob:0");
 });
 
 test("releases timed-out positions and ignores non-HTTP sources", () => {

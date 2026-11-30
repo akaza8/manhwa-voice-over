@@ -17,7 +17,7 @@ function load(filename) {
   return readFileSync(new URL(`../${filename}`, import.meta.url), "utf8");
 }
 
-function setup(fetch, overrides = {}) {
+function setup(fetch, overrides = {}, updateSessionRules) {
   const replies = [];
   const timers = new Map();
   let timerId = 0;
@@ -31,10 +31,13 @@ function setup(fetch, overrides = {}) {
     },
     clearTimeout: (id) => timers.delete(id),
     importScripts: (filename) => runInContext(load(filename), context),
-    chrome: { runtime: {
-      id: "extension",
-      onConnect: { addListener: (listener) => { onConnect = listener; } },
-    } },
+    chrome: {
+      runtime: {
+        id: "extension",
+        onConnect: { addListener: (listener) => { onConnect = listener; } },
+      },
+      declarativeNetRequest: { updateSessionRules },
+    },
   });
   runInContext(load("background.js"), context);
   const port = {
@@ -96,6 +99,45 @@ test("rejects out-of-scope senders, malformed messages and images outside the re
   }
   assert.equal(replies.length, 5);
   assert.deepEqual(fetches, []);
+});
+
+test("WEBTOON viewer permits only its panel CDN and scopes the referrer to extension GET requests", async () => {
+  const chapter = "https://www.webtoons.com/en/drama/example/episode-1/viewer?title_no=6751&episode_no=1";
+  const cdn = "https://webtoon-phinf.pstatic.net";
+  const panel = `${cdn}/panel.jpg?type=q90`;
+  const urls = [];
+  const rules = [];
+  const mockFetch = async (url, { credentials, redirect }) => {
+    urls.push(url);
+    assert.equal(credentials, "omit");
+    assert.equal(redirect, "error");
+    assert.equal(rules.length, 1);
+    return url === panel ? new Response(bytes) : Response.json(audio);
+  };
+  for (const url of [chapter.split("?")[0], chapter.replace("/viewer", "/list")]) {
+    assert.equal(setup(mockFetch, { url, tab: { id: 15, url } }).port.closed, true);
+  }
+  const { port, replies } = setup(mockFetch, { url: chapter, tab: { id: 15, url: chapter } },
+    async (change) => rules.push(structuredClone(change)));
+  for (const rejectedUrl of [imageUrl, `${cdn}.example.com/panel.jpg`,
+    "https://webtoons-static.pstatic.net/image/bg_transparency.png"]) {
+    await port.send({ ...request, imageUrl: rejectedUrl });
+    assert.equal(replies.at(-1).result.code, "image_fetch_failed");
+  }
+  assert.deepEqual(urls, []);
+  await port.send({ ...request, imageUrl: panel });
+  await port.send({ ...request, sequenceId: 1, imageUrl: panel });
+  assert.deepEqual(urls, [panel, backend, panel, backend]);
+  assert.equal(rules.length, 1);
+  const [rule] = rules[0].addRules;
+  assert.deepEqual(rule.condition, {
+    urlFilter: `|${cdn}/`, initiatorDomains: ["extension"],
+    resourceTypes: ["xmlhttprequest"], requestMethods: ["get"],
+  });
+  assert.deepEqual(rule.action.requestHeaders, [{
+    header: "referer", operation: "set", value: "https://www.webtoons.com/",
+  }]);
+  assert.deepEqual(replies.at(-1).result, audio);
 });
 
 test("rejects oversized streams and advertised oversized images before posting to the backend", async () => {

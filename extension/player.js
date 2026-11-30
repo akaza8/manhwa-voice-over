@@ -6,13 +6,32 @@
     #positions = new Map();
     #nextSequenceId = 0;
     #clip = null;
+    #paused = false;
+    #blocked = false;
+    #playAttempt = 0;
 
-    constructor(button, show, onAdvance) {
+    constructor(button, show, onAdvance, onPlaybackChange = () => {}) {
       this.button = button;
       this.show = show;
       this.onAdvance = onAdvance;
+      this.onPlaybackChange = onPlaybackChange;
+      this.#updateButton();
       button.addEventListener("click", (event) => {
-        if (event.isTrusted && this.#clip?.blocked) this.#play(this.#clip);
+        if (!event.isTrusted) return;
+        if (this.paused) {
+          this.#paused = this.#blocked = false;
+          this.#updateButton();
+          if (this.#clip) this.#play(this.#clip);
+          else if (this.idle) this.show("Waiting for a panel");
+          else this.#drain();
+        } else {
+          this.#paused = true;
+          this.#playAttempt++;
+          this.#audio.pause();
+          this.#updateButton();
+          this.#showPaused();
+        }
+        this.onPlaybackChange();
       });
       this.#audio.addEventListener("ended", () => {
         if (this.#clip && this.#audio.ended) this.#finishClip("Finished");
@@ -30,11 +49,15 @@
       return this.#positions.size === 0;
     }
 
+    get paused() {
+      return this.#paused || this.#blocked;
+    }
+
     enqueue() {
       if (!this.hasRoom) return undefined;
       const sequenceId = this.#nextSequenceId++;
       this.#positions.set(sequenceId, null);
-      if (this.#positions.size === 1) this.#showPanel(sequenceId, "Processing");
+      if (this.#positions.size === 1) this.#showPanel(sequenceId, this.#paused ? "Paused" : "Processing");
       return sequenceId;
     }
 
@@ -58,8 +81,20 @@
       this.show(`Panel ${sequenceId + 1} · ${message}`);
     }
 
-    #drain(advanced = false) {
-      while (!this.#clip && this.#positions.size) {
+    #showPaused() {
+      const sequenceId = this.#positions.keys().next().value;
+      if (sequenceId === undefined) this.show("Paused");
+      else this.#showPanel(sequenceId, "Paused");
+    }
+
+    #updateButton() {
+      const label = this.paused ? "Play / Resume" : "Pause";
+      if (this.button.textContent !== label) this.button.textContent = label;
+    }
+
+    #drain(lastConsumed) {
+      if (this.#paused) this.#showPaused();
+      while (!this.paused && !this.#clip && this.#positions.size) {
         const [sequenceId, result] = this.#positions.entries().next().value;
         if (!result) {
           this.#showPanel(sequenceId, "Processing");
@@ -69,7 +104,7 @@
           try {
             const bytes = Uint8Array.from(atob(result.audioBase64), (byte) => byte.charCodeAt(0));
             const url = URL.createObjectURL(new Blob([bytes], { type: result.mimeType }));
-            this.#clip = { sequenceId, url, blocked: false };
+            this.#clip = { sequenceId, url };
             this.#positions.set(sequenceId, undefined);
             this.#audio.src = url;
             this.#play(this.#clip);
@@ -82,23 +117,23 @@
           this.#showPanel(sequenceId, `${result.status} (${result.reason ?? result.code})`);
         }
         this.#positions.delete(sequenceId);
-        advanced = true;
+        lastConsumed = sequenceId;
       }
-      if (advanced) this.onAdvance();
+      if (lastConsumed !== undefined) this.onAdvance(lastConsumed);
     }
 
     async #play(clip) {
-      clip.blocked = false;
-      this.button.hidden = true;
+      const attempt = ++this.#playAttempt;
       try {
         await this.#audio.play();
-        if (this.#clip === clip) this.#showPanel(clip.sequenceId, "Playing");
+        if (this.#clip === clip && attempt === this.#playAttempt) this.#showPanel(clip.sequenceId, "Playing");
       } catch (error) {
-        if (this.#clip !== clip) return;
+        if (this.#clip !== clip || attempt !== this.#playAttempt) return;
         if (error?.name === "NotAllowedError") {
-          clip.blocked = true;
+          this.#blocked = true;
           this.#showPanel(clip.sequenceId, "Waiting for playback permission");
-          this.button.hidden = false;
+          this.#updateButton();
+          this.onPlaybackChange();
         } else {
           this.#finishClip("Media error");
         }
@@ -110,14 +145,15 @@
       this.#releaseClip();
       this.#positions.delete(sequenceId);
       this.#showPanel(sequenceId, message);
-      this.#drain(true);
+      this.#drain(sequenceId);
     }
 
     #releaseClip() {
       if (!this.#clip) return;
       const { url } = this.#clip;
       this.#clip = null;
-      this.button.hidden = true;
+      this.#blocked = false;
+      this.#updateButton();
       this.#audio.pause();
       this.#audio.removeAttribute("src");
       this.#audio.load();

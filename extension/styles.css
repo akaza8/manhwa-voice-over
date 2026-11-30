@@ -12,12 +12,22 @@
   box-shadow: 0 2px 8px #0004;
 }
 
-.manhwa-voiceover-controls button {
-  display: block;
+.manhwa-voiceover-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
   margin-top: 0.45rem;
+}
+
+.manhwa-voiceover-controls button {
   padding: 0.35rem 0.65rem;
   font: inherit;
   cursor: pointer;
+}
+
+.manhwa-voiceover-controls button[aria-pressed="true"] {
+  background: #b8ddff;
+  color: #18253a;
 }
 
 .manhwa-voiceover-controls[hidden],

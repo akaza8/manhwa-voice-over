@@ -7,6 +7,7 @@ importScripts("readers.js");
   const maxInFlight = 3;
   const deadlineMs = 30_000;
   const readersByTab = new Map();
+  let webtoonImageRule;
   const backendErrors = new Set([
     "invalid_upload", "too_large", "unsupported_image", "origin_denied",
     "busy", "vision_unavailable", "tts_unavailable",
@@ -66,10 +67,38 @@ importScripts("readers.js");
     return new Blob(chunks);
   }
 
-  async function processPanel(imageUrl, signal) {
+  function enableWebtoonImageRule(profile) {
+    const id = 1;
+    webtoonImageRule ??= chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [id],
+      addRules: [{
+        id,
+        action: {
+          type: "modifyHeaders",
+          requestHeaders: [{ header: "referer", operation: "set", value: profile.imageReferrer }],
+        },
+        condition: {
+          urlFilter: `|${profile.imageOrigins[0]}/`,
+          initiatorDomains: [chrome.runtime.id],
+          resourceTypes: ["xmlhttprequest"],
+          requestMethods: ["get"],
+        },
+      }],
+    }).catch((error) => {
+      webtoonImageRule = undefined;
+      throw error;
+    });
+    return webtoonImageRule;
+  }
+
+  async function processPanel(profile, imageUrl, signal) {
     const options = { credentials: "omit", redirect: "error", signal };
     let image;
     try {
+      if (profile.imageReferrer) {
+        await enableWebtoonImageRule(profile);
+        signal.throwIfAborted();
+      }
       image = await readImage(await fetch(imageUrl, options));
       signal.throwIfAborted();
     } catch {
@@ -168,7 +197,7 @@ importScripts("readers.js");
         if (abort(key, job)) reply({ status: "error", code: "timeout" });
       }, deadlineMs);
       active.set(key, job);
-      const result = await processPanel(imageUrl, job.controller.signal);
+      const result = await processPanel(profile, imageUrl, job.controller.signal);
       if (release(key, job)) reply(result);
     });
   });
