@@ -45,7 +45,7 @@ Manhwa Voice-Over v1 reads English dialogue aloud on desktop WEBTOON through a C
 ### Ship
 
 - The v1 completion commit includes the unpacked MV3 extension, WEBTOON playback, and Windows setup instructions. [v1 completion commit](https://github.com/akaza8/manhwa-voice-over/commit/8672c51c2066f0a16417e69ef9690661a373d26d) · [Windows setup](README.md#run-on-windows)
-- GitHub Release `v1.0.0` (**[paste verified GitHub Release URL]**). [Repository releases](https://github.com/akaza8/manhwa-voice-over/releases)
+- GitHub Release `v1.0.0` (**[[paste verified GitHub Release URL](https://github.com/akaza8/manhwa-voice-over/releases/tag/v1.0.0)]**). [Repository releases](https://github.com/akaza8/manhwa-voice-over/releases)
 
 ### Automate
 
